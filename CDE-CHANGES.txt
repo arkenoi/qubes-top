@@ -1,0 +1,147 @@
+qubes-top, CDE desktop build ("Qubes Top")
+==========================================
+
+Upstream:  https://github.com/renehoj/qubes-top
+Commit:    92c5fa41fdb54c9be0d9de8010dcc214b78d40cb (2026-11-08, "Update README.md")
+Licence:   the upstream repository has no licence file. This fork carries the
+           changes below as separate commits on top of upstream (branch "cde";
+           the Windows process list alone is on branch "windows-guests").
+           The CDE desktop for Qubes (github.com/arkenoi/cde-qubes) installs
+           this branch in dom0.
+
+Every change is marked "CDE desktop build" in the code.
+
+
+The restyle
+-----------
+1. qubes_top/ui/theme.py, colours: the window no longer uses the stock Qubes menu
+   stylesheet (qubes_menu's qubes-menu-light/-dark.css) or the Nord fallback. It
+   uses the CDE panel's palette, ~/.themes/cdetheme/gtk-3.20/cdecolors.css (the
+   file the cdetheme GTK theme uses; the panel rewrites it on palette changes),
+   read once at start. apply() loads, in this order:
+   cde-fallback-colors.css, cdecolors.css, cde-names.css, qubes-top.css (window
+   alpha fixed at 1.000), cde-qubes-top.css.
+2. qubes_top/ui/theme.py, chart series colours (cairo) from the same palette:
+   CPU = ts_color_1, memory = ts_color_6, disk read / network in = ts_color_3,
+   disk written / network out = bg_color_1. Allocation line = Qubes yellow #edd400,
+   max line = Qubes red #cc0000 (alpha 0.9 as before). Were Nord tones.
+3. qubes_top/ui/theme.py, window: prepare_transparency() always returns False, so
+   the window is opaque (upstream's body kept as _prepare_transparency_unused).
+   set_chrome() makes it an ordinary decorated window with the window manager's
+   frame, titled "Qubes Top" (upstream: undecorated, title "qubes-top").
+4. qubes_top/ui/cde-names.css (new): upstream's colour names mapped onto the
+   palette: outer-background, left-background = bg_color_5; separator =
+   bs_color_5; buttons-bg, text-color = fg_color_5; text-color-contrast =
+   fg_color_4; launcher-red = bg_color_6. (qubes-top.css, loaded later, redefines
+   launcher-red as #BF616A, but every rule using it is overridden by
+   cde-qubes-top.css, so it has no visible effect.)
+5. qubes_top/ui/cde-qubes-top.css (new), the CDE look: square corners; opaque
+   bg_color_5 window; both columns as raised panels (2px bevel, ts/bs_color_5);
+   qube list, process table and search field as sunken fields on palette set 4;
+   info box and chart frames as 2px etched grooves; selected row = set 6
+   (bg/fg_color_6); bold column titles and section titles; "Charis SIL" for
+   labels, entries and check buttons; "DejaVu Sans Mono" for the numeric (.mono)
+   columns. Its rule giving the chart drawing areas bg_color_4 has no visible
+   effect: the charts show the panel colour (bg_color_5), as in the chosen
+   look (pixel-checked).
+6. qubes_top/core/__init__.py: the label dots use Qubes' own label colours, the
+   ones Qubes paints on window frames (red #cc0000, orange #f57900, yellow #edd400,
+   green #73d216, purple #75507b, blue #3465a4, black #000000, gray #555753)
+   instead of Nord tones. The dict keeps its name, NORD_LABEL_COLORS.
+
+
+Fixes made while packaging (2026-11-29)
+---------------------------------------
+7. Missing or broken palette file. Before: without cdecolors.css every @bg_color_N
+   name was undefined and the window drew black, with near-invisible chart text;
+   a truncated cdecolors.css raised GLib.Error and a non-UTF-8 one raised
+   UnicodeDecodeError, so qubes-top crashed at start without a window (both
+   reproduced). Now qubes_top/ui/cde-fallback-colors.css (new: the Neptune
+   palette, colour definitions only) is always loaded first and the real palette
+   over it. A palette that is unreadable, not UTF-8 or not valid CSS is skipped
+   with one line on stderr; a missing one is silent. The chart colours read the
+   same two sources. fallback-theme.css (Nord) is no longer loaded: cde-names.css
+   defines every name qubes-top.css uses.
+8. qubes_top/ui/window.py: the undecorated original moves the window by dragging
+   its background and resizes it from its 6 px margin (button press ->
+   begin_move_drag / begin_resize_drag, pointer motion -> resize cursors). With
+   the window manager's frame the margin inside the frame became a second resize
+   border with resize cursors (a press-drag of 50 px in it resized the window).
+   Three press-drags on the background inside the panes did not move the
+   window; only the margin responded. The two handlers and their event masks
+   are now connected only when the window is undecorated, so never in this
+   build. Tested: the frame's title bar still moves the window and its border
+   still resizes it, and Ctrl+Q still closes it.
+9. qubes_top/ui/cde-qubes-top.css: a degraded sample (the footer's "error"
+   class) is drawn white on Qubes red (#cc0000). Before: the CDE rule for the
+   footer made it the same white as the normal state, so upstream's red error
+   footer was lost. Red text is unreadable on most palettes (#BF616A on Neptune's
+   bg_color_5 is about 1.04:1, #cc0000 about 1.4:1), hence the red background.
+10. qubes_top/ui/theme.py: comments on the chart colours corrected (one said
+   "Aurora orange"). The last-resort default for ts_color_1 is now Neptune's
+   #d8f4e7; it was #e2f3ea, and it is used only if both palette files are
+   unreadable.
+
+
+Added for the CDE desktop
+-------------------------
+cde-qubes-top     POSIX sh launcher, executable. If a "Qubes Top" window already
+                  exists on $DISPLAY it activates it and exits instead of starting a
+                  second copy. "Activate" means _NET_ACTIVE_WINDOW, source 2: the
+                  window manager raises, un-minimises and focuses it, even with
+                  focus-stealing prevention on. The window search uses python3 -I
+                  with python3-xlib: a client in _NET_CLIENT_LIST whose _NET_WM_NAME
+                  (else WM_NAME) is exactly "Qubes Top". Windows with _QUBES_VMNAME
+                  (qube windows; a qube controls its own titles) are ignored.
+                  Otherwise it runs: exec python3 -P -m qubes_top "$@" with
+                  PYTHONPATH set to its own directory (readlink -f, so a symlink in
+                  ~/.local/bin works).
+                  --probe, --stage and --api-audit always run and never raise a
+                  window. With other arguments (--qube NAME) a running window is
+                  raised, and stderr says the arguments were not applied.
+                  If the check cannot run (no python3-xlib, no display, no EWMH
+                  window manager) it starts a new copy.
+                  CDE_QUBES_TOP_PYTHONPATH (testing only, normally unset): extra
+                  PYTHONPATH entries appended after the launcher's directory, e.g. a
+                  fake qubesadmin off dom0.
+                  Needs python3 with PyGObject (GTK 3) and python3-xlib (dom0 has
+                  both; install-dom0.sh already installs python3-xlib).
+cdemotif-qubes-top.desktop.in
+                  Desktop entry template: Name=Qubes Top, Exec=@LAUNCHER@ (the
+                  installer substitutes the absolute path of cde-qubes-top),
+                  Icon=utilities-system-monitor, Terminal=false,
+                  Categories=System;Monitor;. Upstream's OnlyShowIn=Qubes is not used.
+CDE-CHANGES.txt   this file
+
+11. Windows qubes (not a restyle; added 2026-12-02). Upstream reads a guest's
+   processes with its own top, which a Windows qube does not have; the process
+   panel there only said "no process table". Now a qube whose os feature (or
+   its template's) is "Windows" - set when Qubes Windows Tools report in - is read
+   with a fixed PowerShell script instead (qubes_top/ui/guestproc.py: WIN_SCRIPT,
+   qvm_run_win_argv, parse_windows; qubemeta.py: guest_os; app.py: on_select).
+   It samples every process's CPU time twice, one second apart (%CPU of one CPU,
+   like top's second frame), plus the working set as memory. It is sent to QWT's
+   qubes.VMExec service by name (qvm-run --service), because QWT advertises no
+   vmexec feature and "qvm-run --no-shell" would fall back to an interactive cmd;
+   the script travels as powershell -EncodedCommand (nothing cmd can interpret),
+   and its output is ASCII with other characters escaped. A Windows read takes
+   2-4 s (two PowerShell starts), so it has a 25 s timeout and the poller rests
+   4 s after each one rather than loading the watched qube continuously.
+   Processes whose CPU time the qube's user may not read show "-".
+
+Known limitations
+-----------------
+- Palette changes reach the window at its next start: the CSS and the chart colours
+  are read once.
+- Two launches less than a second or two apart can both start a copy, because the
+  first window is not mapped yet when the second launch looks.
+- Upstream issue, unchanged: app.run() guards with "if not Gtk.init_check()", but
+  PyGObject returns a tuple, (False, argv), which is always true. So without a
+  display qubes-top ends with a traceback (exit 1), not its "cannot initialise
+  GTK" message (exit 2).
+- Tested off dom0 only, under Xvfb + xfwm4 4.20 with a fake qubesadmin and faked
+  xenstore readings. Not yet tested in a real dom0 (Qubes-patched xfwm4, real
+  qubesadmin and xenstore).
+- The Windows process path (11) has not run on a real Windows qube yet: its
+  parser and transport encoding are unit-tested, the PowerShell script was not
+  executed.

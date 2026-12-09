@@ -1,0 +1,11 @@
+# Template: the installer puts the absolute path of the installed cde-qubes-top
+# into Exec (a path with spaces must be quoted per the Desktop Entry spec) and
+# writes the result as cdemotif-qubes-top.desktop.
+[Desktop Entry]
+Type=Application
+Name=Qubes Top
+Comment=Monitor the CPU, memory, disk and network use of your qubes
+Exec=@LAUNCHER@
+Icon=cdemotif-qubes-top
+Terminal=false
+Categories=System;Monitor;

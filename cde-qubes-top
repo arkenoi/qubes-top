@@ -1,0 +1,91 @@
+#!/bin/sh
+# cde-qubes-top: start Qubes Top (qubes-top with the CDE restyle), or raise it.
+#
+# If a "Qubes Top" window already exists on $DISPLAY it is activated (raised,
+# un-minimised and focused by the window manager) instead of starting a second
+# copy. Otherwise qubes-top is started from the directory this script really
+# lives in (symlinks resolved), with the arguments passed on:
+#
+#   cde-qubes-top                the window (or the running one, raised)
+#   cde-qubes-top --qube NAME    the same; NAME is selected only in a new window
+#   cde-qubes-top --probe | --stage | --api-audit
+#                                qubes-top's checks; these never raise a window
+#
+# The search (python3-xlib) looks for a client in the window manager's
+# _NET_CLIENT_LIST whose _NET_WM_NAME (or WM_NAME) is exactly "Qubes Top" and
+# sends it _NET_ACTIVE_WINDOW. Windows with _QUBES_VMNAME belong to qubes, which
+# choose their own titles, so they are skipped. If the search cannot run (no
+# python3-xlib, no display, no EWMH window manager) a new copy is started.
+# Two launches less than a second or two apart can both start a copy: the
+# first window is not mapped yet when the second one looks.
+#
+# CDE_QUBES_TOP_PYTHONPATH (testing only, unset in normal use): extra entries
+# appended to PYTHONPATH after this directory, e.g. a fake qubesadmin off dom0.
+
+set -u
+
+here=$(dirname "$(readlink -f "$0")")
+if [ ! -f "$here/qubes_top/__init__.py" ]; then
+    echo "cde-qubes-top: qubes_top package not found in $here" >&2
+    exit 1
+fi
+
+# exit status 0: a window was found and activated; 1: none found; 2: no check
+raise_existing() {
+    python3 -I - <<'EOF'
+import sys
+try:
+    from Xlib import X, display, error, protocol
+    d = display.Display()
+    root = d.screen().root
+    atom = d.intern_atom
+    client_list = root.get_full_property(atom("_NET_CLIENT_LIST"), X.AnyPropertyType)
+    if client_list is None:
+        sys.exit(2)          # no EWMH window manager
+    NET_WM_NAME, UTF8 = atom("_NET_WM_NAME"), atom("UTF8_STRING")
+    QUBES_VMNAME, ACTIVE = atom("_QUBES_VMNAME"), atom("_NET_ACTIVE_WINDOW")
+    for wid in client_list.value:
+        win = d.create_resource_object("window", wid)
+        try:
+            if win.get_full_property(QUBES_VMNAME, X.AnyPropertyType) is not None:
+                continue     # a qube's window: its title is the qube's choice
+            prop = win.get_full_property(NET_WM_NAME, UTF8)
+            name = prop.value if prop is not None else win.get_wm_name()
+        except error.XError:
+            continue         # closed while we looked
+        if isinstance(name, bytes):
+            name = name.decode("utf-8", "replace")
+        if name != "Qubes Top":
+            continue
+        # source 2 = pager / user request: honoured even with focus-stealing
+        # prevention, de-iconifies, follows the window manager's workspace rule
+        event = protocol.event.ClientMessage(
+            window=win, client_type=ACTIVE, data=(32, [2, X.CurrentTime, 0, 0, 0]))
+        root.send_event(event, event_mask=X.SubstructureRedirectMask
+                        | X.SubstructureNotifyMask)
+        d.sync()
+        sys.exit(0)
+    sys.exit(1)
+except SystemExit:
+    raise
+except Exception:
+    sys.exit(2)
+EOF
+}
+
+case "${1-}" in
+    --probe|--stage|--api-audit) ;;
+    *)
+        if raise_existing; then
+            if [ "$#" -gt 0 ]; then
+                echo "cde-qubes-top: Qubes Top is already running; raised it (arguments not applied: $*)" >&2
+            fi
+            exit 0
+        fi
+        ;;
+esac
+
+PYTHONPATH="$here${CDE_QUBES_TOP_PYTHONPATH:+:$CDE_QUBES_TOP_PYTHONPATH}"
+export PYTHONPATH
+# -P: the current directory stays off sys.path (as upstream's bin/qubes-top)
+exec python3 -P -m qubes_top "$@"
