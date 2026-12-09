@@ -1,3 +1,8 @@
+> **This is the `cde` branch of a fork** used by the
+> [CDE desktop for Qubes OS 4.3](https://github.com/arkenoi/cde-qubes): a CDE look
+> and a process list for Windows qubes; see CDE-CHANGES.txt. The Windows process
+> list alone is on the `windows-guests` branch.
+
 <img width="1153" height="815" alt="qubes-top2" src="https://github.com/user-attachments/assets/b13adc69-56d1-4d8d-b17b-22cf73efe30d" />
 
 # qubes-top
