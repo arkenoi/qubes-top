@@ -623,14 +623,16 @@ NORD14, NORD15 = "#a3be8c", "#b48ead"
 #: the light **nord4**, because Nord has no neutral grey — nord3 would land one
 #: step from nord1 and black and gray would be indistinguishable on a 14 px dot.
 NORD_LABEL_COLORS = {
-    "red": NORD11,
-    "orange": NORD12,
-    "yellow": NORD13,
-    "green": NORD14,
-    "purple": NORD15,
-    "blue": NORD10,
-    "black": NORD1,
-    "gray": NORD4,
+    # CDE desktop build: the dots show Qubes' own label colours, the same ones
+    # Qubes paints on the qube's window frames
+    "red": "#cc0000",
+    "orange": "#f57900",
+    "yellow": "#edd400",
+    "green": "#73d216",
+    "purple": "#75507b",
+    "blue": "#3465a4",
+    "black": "#000000",
+    "gray": "#555753",
 }
 
 

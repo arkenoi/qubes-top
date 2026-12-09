@@ -113,10 +113,16 @@ class QubesTopWindow(Gtk.Window):
         self.connect("destroy", self._on_destroy)
         self.connect("delete-event", self._on_delete)
         self.connect("key-press-event", self._on_key_press)
-        self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK
-                        | Gdk.EventMask.POINTER_MOTION_MASK)
-        self.connect("button-press-event", self._on_button_press)
-        self.connect("motion-notify-event", self._on_motion)
+        # CDE desktop build: the window has the window manager's frame, which
+        # moves and resizes it. The undecorated original's own handlers would
+        # turn the 6 px margin inside that frame into a second resize border
+        # (with resize cursors), so they are wired only for an undecorated
+        # window.
+        if not self.get_decorated():
+            self.add_events(Gdk.EventMask.BUTTON_PRESS_MASK
+                            | Gdk.EventMask.POINTER_MOTION_MASK)
+            self.connect("button-press-event", self._on_button_press)
+            self.connect("motion-notify-event", self._on_motion)
         theme.apply(self, self._translucent)
 
         # Populate the rows *first* ...

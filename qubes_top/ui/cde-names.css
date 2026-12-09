@@ -1,0 +1,10 @@
+/* CDE desktop build: qubes-top's colour names mapped onto the CDE palette
+   (cdecolors.css, loaded just before): chrome = set 5, fields = set 4,
+   selection = set 6. */
+@define-color outer-background @bg_color_5;
+@define-color left-background @bg_color_5;
+@define-color separator @bs_color_5;
+@define-color buttons-bg @fg_color_5;
+@define-color text-color @fg_color_5;
+@define-color text-color-contrast @fg_color_4;
+@define-color launcher-red @bg_color_6;

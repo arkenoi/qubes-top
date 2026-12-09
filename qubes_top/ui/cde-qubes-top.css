@@ -1,0 +1,66 @@
+/* CDE desktop build: square, bevelled, opaque. Loaded after qubes-top.css. */
+#qubes-top-window {
+    background-color: @bg_color_5;
+    border: none;
+    border-radius: 0;
+}
+/* the two columns: raised panels */
+#qubes-top-window .qubes-top-pane {
+    background-color: @bg_color_5;
+    border-radius: 0;
+    border-style: solid;
+    border-width: 2px;
+    border-color: @ts_color_5 @bs_color_5 @bs_color_5 @ts_color_5;
+}
+/* the qube list and the process table: sunken fields */
+#qubes-top-window scrolledwindow {
+    background-color: @bg_color_4;
+    border-style: solid;
+    border-width: 2px;
+    border-color: @bs_color_4 @ts_color_4 @ts_color_4 @bs_color_4;
+    margin: 0 8px 6px 8px;
+}
+#qubes-top-window scrolledwindow label,
+#qubes-top-window scrolledwindow .rows label { color: @fg_color_4; }
+#qubes-top-window .colheader {
+    background-color: @bg_color_5;
+    border-bottom: none;
+    margin: 0 8px;
+}
+#qubes-top-window label.colhead { color: @fg_color_5; font-weight: bold; }
+/* selection: the palette's selection set, square */
+#qubes-top-window .selected {
+    background-color: @bg_color_6;
+    border-radius: 0;
+}
+#qubes-top-window .selected label { color: @fg_color_6; }
+/* search: a CDE text field */
+#qubes-top-window .search_entry {
+    border-radius: 0;
+    border-style: solid;
+    border-width: 2px;
+    border-color: @bs_color_4 @ts_color_4 @ts_color_4 @bs_color_4;
+    background-color: @bg_color_4;
+    color: @fg_color_4;
+}
+/* info box and charts: etched CDE frames, chart areas as sunken fields */
+#qubes-top-window frame > border {
+    border-radius: 0;
+    border-style: groove;
+    border-width: 2px;
+    border-color: @bs_color_5 @ts_color_5 @ts_color_5 @bs_color_5;
+}
+#qubes-top-window frame drawingarea { background-color: @bg_color_4; }
+#qubes-top-window label.section-title { color: @fg_color_5; font-weight: bold; }
+#qubes-top-window label.field-name { color: @fg_color_5; }
+#qubes-top-window label.footer { color: @fg_color_5; }
+/* a degraded sample: upstream paints the footer red; the rule above would
+   hide that, and red text is unreadable on most palettes, so white on Qubes red */
+#qubes-top-window label.footer.error {
+    color: #ffffff;
+    background-color: #cc0000;
+    padding: 0 4px;
+}
+/* the desktop's CDE serif everywhere except the numeric columns */
+#qubes-top-window label, #qubes-top-window entry, #qubes-top-window checkbutton { font-family: "Charis SIL"; }
+#qubes-top-window .mono, #qubes-top-window label.mono { font-family: "DejaVu Sans Mono", monospace; }

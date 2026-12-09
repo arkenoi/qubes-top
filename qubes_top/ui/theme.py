@@ -25,7 +25,7 @@ import importlib.resources
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
-from gi.repository import Gtk, Gdk  # noqa: E402  (pin above is intentional)
+from gi.repository import Gtk, Gdk, GLib  # noqa: E402  (pin above is intentional)
 
 from qubes_top.core import NORD8, NORD11, NORD12, NORD13, NORD14, NORD15
 
@@ -50,14 +50,60 @@ def rgba(color: str, alpha: float = 1.0) -> tuple:
             int(value[4:6], 16) / 255.0, alpha)
 
 
-CPU_RGBA = rgba(NORD8)            # CPU: Frost
-MEM_RGBA = rgba(NORD14)           # memory: Aurora green
-ALLOC_RGBA = rgba(NORD13, 0.9)    # the live-allocation line: Aurora yellow
-MAX_RGBA = rgba(NORD11, 0.9)      # the max line: Aurora red (the launcher red)
-# disk and network I/O (D-27): one pair for both charts, so "in" (read,
-# received) and "out" (written, sent) read the same in each
-IN_RGBA = rgba(NORD15)            # Aurora purple
-OUT_RGBA = rgba(NORD12)           # Aurora orange
+import os as _os
+import re as _re
+import sys as _sys
+
+#: CDE desktop build: colours come from the CDE panel's palette (the same file
+#: the GTK theme uses). It is read when the window opens, so after a palette
+#: change the window takes the new colours at its next start.
+CDECOLORS = _os.path.expanduser("~/.themes/cdetheme/gtk-3.20/cdecolors.css")
+#: The packaged Neptune palette. It is loaded *before* CDECOLORS, so every
+#: colour name the CDE stylesheets use stays defined when that file is
+#: missing, unreadable or incomplete (undefined names drew a black window).
+FALLBACK_COLORS = "cde-fallback-colors.css"
+_PALETTE_RE = _re.compile(
+    r"@define-color\s+(bg|fg|ts|bs|sel)_color_(\d)\s+(#[0-9a-fA-F]{6})")
+
+
+def _read_palette(report: bool = False):
+    """CDECOLORS' text, or None if it cannot be read (missing, unreadable,
+    not UTF-8); the fallback palette then stands alone. ``report`` says why
+    on stderr, unless the file simply does not exist."""
+    try:
+        with open(CDECOLORS, encoding="utf-8") as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        if report:
+            _sys.stderr.write("qubes-top: palette %s not used: %s\n"
+                              % (CDECOLORS, exc))
+        return None
+
+
+def _palette() -> dict:
+    """The fallback palette overlaid with CDECOLORS: ``{"bg5": "#637e95"}``."""
+    try:
+        fallback = (importlib.resources.files("qubes_top.ui")
+                    / FALLBACK_COLORS).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        fallback = ""
+    sets = {}
+    for css in (fallback, _read_palette() or ""):
+        for kind, n, val in _PALETTE_RE.findall(css):
+            sets["%s%s" % (kind, n)] = val
+    return sets
+
+
+_P = _palette()
+_p = lambda key, default: _P.get(key, default)
+CPU_RGBA = rgba(_p("ts1", "#d8f4e7"))            # CPU: the active-window set's light tone
+MEM_RGBA = rgba(_p("ts6", "#a7bec9"))            # memory: the selection set's light tone
+ALLOC_RGBA = rgba("#edd400", 0.9)                # live allocation: Qubes yellow
+MAX_RGBA = rgba("#cc0000", 0.9)                  # configured max: Qubes red
+IN_RGBA = rgba(_p("ts3", "#9dacbf"))             # disk read / network in
+OUT_RGBA = rgba(_p("bg1", "#a2e5c6"))            # disk written / network out
 
 
 def is_theme_light(widget: Gtk.Widget) -> bool:
@@ -112,6 +158,10 @@ def _own_css(name: str) -> str:
 
 
 def prepare_transparency(window: Gtk.Window) -> bool:
+    return False        # CDE desktop build: opaque, like every CDE window
+
+
+def _prepare_transparency_unused(window: Gtk.Window) -> bool:
     """Give the window an RGBA visual so CSS alpha is honoured.
 
     Must run before the window is first realised, or it stays opaque for good.
@@ -129,13 +179,26 @@ def set_chrome(window: Gtk.Window) -> None:
     """systemlist's undecorated chrome, minus the launcher behaviour: the
     window stays in the taskbar and the pager and is not kept above."""
     window.set_name(WINDOW_NAME)
-    window.set_decorated(False)
+    # CDE desktop build: an ordinary window with the window manager's frame
+    window.set_decorated(True)
+    window.set_title("Qubes Top")
 
 
 def apply(window: Gtk.Window, translucent: bool) -> None:
-    """The stock (or fallback) colour names, then qubes-top.css on top."""
-    if not load_stock_theme(window):
-        _add_css(_own_css("fallback-theme.css"))
-    alpha = WINDOW_ALPHA if translucent else 1.0
-    _add_css(_own_css("qubes-top.css").replace(ALPHA_PLACEHOLDER,
-                                             "%.3f" % alpha))
+    """CDE desktop build: the palette's colours under qubes-top's colour names,
+    then qubes-top.css, then the CDE look (bevels, square corners) on top.
+
+    The packaged Neptune palette goes first and the real one over it, so a
+    missing, unreadable or unparsable palette file leaves Neptune's colours
+    instead of undefined names or a startup crash (GTK raises on bad CSS)."""
+    _add_css(_own_css(FALLBACK_COLORS))
+    palette = _read_palette(report=True)
+    if palette is not None:
+        try:
+            _add_css(palette)
+        except GLib.Error as exc:
+            _sys.stderr.write("qubes-top: palette %s not used: %s\n"
+                              % (CDECOLORS, exc.message))
+    _add_css(_own_css("cde-names.css"))
+    _add_css(_own_css("qubes-top.css").replace(ALPHA_PLACEHOLDER, "1.000"))
+    _add_css(_own_css("cde-qubes-top.css"))
