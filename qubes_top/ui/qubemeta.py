@@ -94,6 +94,7 @@ class QubesAdminMetaProvider(QubeMetaProvider):
         # Type: a ``QubesAdapter`` (or a test stand-in with an ``app``
         # attribute). Kept loose on purpose: the seam is structural.
         self._qubes = qubes
+        self._os_cache = {}  # qube name -> its ``os`` feature (guest_os)
 
     @property
     def app(self) -> object:
@@ -120,3 +121,27 @@ class QubesAdminMetaProvider(QubeMetaProvider):
             # into the tick — the monitor must not die on metadata.
             return None
         return None  # the qube is not in this app's domain list
+
+    def guest_os(self, name: str) -> Optional[str]:
+        """The qube's ``os`` feature, with its template's as the fallback
+        ("Windows" once Qubes Windows Tools reported in; Linux qubes usually
+        have none). Read once per qube and cached: it does not change while
+        Windows stays Windows, and selection must stay cheap. ``None`` on any
+        failure (the Linux path is then used, as before)."""
+        if name in self._os_cache:
+            return self._os_cache[name]
+        value: Optional[str] = None
+        try:
+            for vm in self.app.domains:
+                if getattr(vm, "name", None) != name:
+                    continue
+                raw = vm.features.check_with_template("os", None)
+                value = str(raw) if raw is not None else None
+                break
+        except Exception:
+            return None  # not cached: the next selection retries
+        if value == "Windows":
+            # only this is cached: a qube that gets Qubes Windows Tools while
+            # the monitor runs is recognised on its next selection
+            self._os_cache[name] = value
+        return value

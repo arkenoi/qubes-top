@@ -299,6 +299,10 @@ def run(qube=None) -> int:
         # dom0 is read from /proc in the tick). The print stays — a staged
         # run can observe selection.
         print("qubes-top: selected %s" % name, flush=True)
+        # Windows qubes have no top: the provider reads them with QWT's
+        # PowerShell instead, so it learns the qube's OS before the poll
+        if name and name != DOM0:
+            guest_proc_provider.set_os(name, meta_provider.guest_os(name))
         proc_poller.set_target(name)
         # the I/O charts start over for the new qube (``IoHistory`` holds
         # one); the next frame fills them
