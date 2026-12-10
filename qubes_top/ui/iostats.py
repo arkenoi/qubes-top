@@ -36,7 +36,8 @@ from dataclasses import dataclass
 from typing import Callable, Hashable, List, Optional, Sequence, Tuple
 
 from qubes_top.core import HISTORY_WINDOW_S, TICK_S
-from qubes_top.ui.guestproc import QUBE_NAME_RE, qvm_run_prefix, run_qvm
+from qubes_top.ui.guestproc import (QUBE_NAME_RE, failure_note, qvm_run_prefix,
+                                     run_qvm)
 
 __all__ = [
     "VBD_ROOT", "SECTOR_BYTES", "read_vbd_bytes", "NET_DEV", "vif_argv", "parse_net_dev",
@@ -171,13 +172,6 @@ class NetIoReading:
     note: str = ""
 
 
-def _first_line(text: str) -> str:
-    for line in (text or "").splitlines():
-        if line.strip():
-            return line.strip()[:160]
-    return ""
-
-
 class NetIoProvider:
     """Reads ``(netvm, domid)`` targets for ``GuestProcPoller`` (the same
     one-fetch-at-a-time, selected-only poller as the process table). Never
@@ -201,12 +195,17 @@ class NetIoProvider:
             return NetIoReading(None, self._clock(), "qvm-run failed: %s" % exc)
         ts = self._clock()
         if rc != 0:
-            detail = _first_line(err) or ("exit status %s" % (rc,))
-            return NetIoReading(None, ts, "%s: %s" % (netvm, detail))
+            # never the netvm's stderr as dom0 text (qubestop-2); the note
+            # is drawn centred in a chart without clipping, so no excerpt
+            return NetIoReading(None, ts, failure_note(
+                netvm, "could not read %s" % NET_DEV, rc, err,
+                excerpt=False))
         counters, names = parse_net_dev(out, domid)
         if counters is None:
-            return NetIoReading(None, ts, "%s has no vif%d.* (has: %s)" % (
-                netvm, domid, ", ".join(names) or "no interfaces"))
+            # the netvm names its own interfaces: never put them in another
+            # qube's chart (the note is drawn centred and unclipped)
+            return NetIoReading(None, ts, "%s: no vif%d.* interface found" % (
+                netvm, domid))
         return NetIoReading(counters, ts)
 
 

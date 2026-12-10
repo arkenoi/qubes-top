@@ -38,6 +38,12 @@ value beyond the interpreter's int-from-ASCII digit limit (default
 4300 digits, CPython 3.11+) degrades to ``None`` instead of raising —
 a guest-written 1 MiB digit string must not kill the monitor, and
 the cap is the interpreter's documented one, not a second policy.
+A second deviation: a value longer than ``MAX_GUEST_DIGITS`` is
+rejected too. ``memory/meminfo`` and ``memory/swapinfo`` are owned by
+the qube, and a few hundred digits pass every check above yet overflow
+the float conversion of the formatters on the GTK thread, which froze
+the whole window (audit qubestop-1). 15 digits of KiB is about 1 EiB,
+far beyond any real memory size.
 
 The bound API is the real libxenstore, verified against source (Xen
 master ``tools/libs/store/xs.c`` + ``libxenstore.map``, fetched
@@ -127,6 +133,11 @@ _libc.free.argtypes = [ctypes.c_void_p]
 _libc.free.restype = None
 
 
+#: The longest guest-authored number accepted (KiB values; 10**15 KiB is
+#: about 1 EiB). Anything longer is not a memory size, so it is ``None``.
+MAX_GUEST_DIGITS = 15
+
+
 class XenstoreUnavailable(RuntimeError):
     """The library is present but ``xs_open`` returned NULL (a target
     anomaly: loud, not silent)."""
@@ -147,9 +158,12 @@ def parse_guest_value(raw: Optional[bytes]) -> Optional[int]:
     upstream (documented in the module docstring): the ``int()``
     conversion degrades to ``None`` on the interpreter's
     int-from-ASCII digit limit instead of raising, so a guest-written
-    oversized digit string cannot kill the monitor.
+    oversized digit string cannot kill the monitor. A value of more
+    than ``MAX_GUEST_DIGITS`` digits is rejected the same way: it passes
+    the digit check but is no memory size, and its magnitude overflowed
+    the float formatters downstream (qubestop-1).
     """
-    if raw is None or not raw:
+    if raw is None or not raw or len(raw) > MAX_GUEST_DIGITS:
         return None
     for b in raw:
         if b < 0x30 or b > 0x39:

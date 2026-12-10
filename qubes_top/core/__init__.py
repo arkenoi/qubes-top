@@ -348,10 +348,17 @@ def format_bytes(n: float) -> str:
     """bytes -> "1.5 MiB" / "1.0 GiB". One decimal; GiB at >= 1 GiB, MiB
     below. Rounding is the IEEE-decimal rounding of f-formatting
     (deterministic for a given value). The KiB record values are converted by
-    the caller (``kib * 1024``) -- the frozen formatter contract is bytes in."""
-    if n >= 2 ** 30:
-        return f"{n / 2 ** 30:.1f} GiB"
-    return f"{n / 2 ** 20:.1f} MiB"
+    the caller (``kib * 1024``) -- the frozen formatter contract is bytes in.
+    A value no float can hold (or NaN/inf) is "?", never an exception: the
+    caller runs on the GTK thread and one bad value must not stop a frame."""
+    try:
+        big = n >= 2 ** 30
+        value = n / 2 ** 30 if big else n / 2 ** 20
+    except (OverflowError, TypeError):
+        return "?"
+    if not math.isfinite(value):
+        return "?"
+    return f"{value:.1f} GiB" if big else f"{value:.1f} MiB"
 
 
 def format_gib(kib: float) -> str:
@@ -366,7 +373,12 @@ def format_gib(kib: float) -> str:
     ("400.0 MiB" / "1.0 GiB"), so a used/configured pair could mix units and
     the two halves of the cell would not be comparable at a glance.
     """
-    gib = kib / 2 ** 20
+    try:
+        gib = kib / 2 ** 20
+    except (OverflowError, TypeError):
+        return "?"  # never raise on the GTK thread (see format_bytes)
+    if not math.isfinite(gib):
+        return "?"
     if gib >= 1.0:
         return f"{gib:.1f}"
     return f"{gib:.2f}"

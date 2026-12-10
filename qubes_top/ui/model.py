@@ -21,6 +21,7 @@ frame carries only running qubes so the toggle is a no-op, but it is fully
 wired and exercised by the tests' fake feed so a later Q-1 widening (e.g.
 including ``Paused``/``Halted``) works without a redesign.
 """
+import traceback
 from typing import Callable, Dict, List, Optional, Sequence
 
 from qubes_top.core import label_color
@@ -116,13 +117,18 @@ class LeftPaneModel:
         for name in list(self._specs):
             if name not in present:
                 del self._specs[name]
-        # Upsert in place.
+        # Upsert in place. One row's failure (bad data from one qube) must
+        # not stop the other rows, nor the rest of the frame (qubestop-1):
+        # the row keeps its previous state and the traceback is printed.
         for d in data:
-            spec = self._specs.get(d.name)
-            if spec is None:
-                self._specs[d.name] = make_row_spec(d, self._color_for)
-            else:
-                spec.refresh_from(d, self._color_for)
+            try:
+                spec = self._specs.get(d.name)
+                if spec is None:
+                    self._specs[d.name] = make_row_spec(d, self._color_for)
+                else:
+                    spec.refresh_from(d, self._color_for)
+            except Exception:
+                traceback.print_exc()
 
     # -- queries ------------------------------------------------------
     def has(self, name: str) -> bool:

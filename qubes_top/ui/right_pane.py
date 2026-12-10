@@ -120,6 +120,7 @@ class _ProcRow(Gtk.Box):
             else:
                 # a command name is guest/kernel text: ellipsise, never grow
                 label.set_ellipsize(Pango.EllipsizeMode.END)
+                label.set_single_line_mode(True)   # a separator in the name is no new row
                 if col.max_chars:
                     label.set_max_width_chars(col.max_chars)
             group = groups.get(col.key)
@@ -339,8 +340,8 @@ class RightPane(Gtk.Box):
 
     # -- the process panel's labels (set by the app per selection) ---------
     def set_proc_note(self, text: str) -> None:
-        """The reason the table is not shown. Plain text (set_text): the text
-        can carry a ``qvm-run`` error line, i.e. guest-influenced bytes."""
+        """The reason the table is not shown. Plain text (set_text): it can
+        carry a sanitized, attributed excerpt of what the qube wrote."""
         self._proc_na.set_text(str(text)[:240])
 
     # -- the refresh (in place) --------------------------------------------

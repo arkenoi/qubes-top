@@ -202,7 +202,9 @@ class ProviderTests(unittest.TestCase):
 
     def test_windows_failures(self):
         reading, _ = self.run_with("Windows", "", rc=1, err="Request refused\n")
-        self.assertEqual(reading.note, "qvm-run: Request refused")
+        # guest stderr is never shown: the note states dom0's facts only
+        self.assertEqual(reading.note,
+                         'q1: could not read its processes (exit status 1)')
         reading, _ = self.run_with("Windows", "no table here")
         self.assertIsNone(reading.rows)
         self.assertIn("Windows qube printed no process table", reading.note)

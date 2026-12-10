@@ -33,9 +33,11 @@ import base64
 import os
 import re
 import selectors
+import signal
 import subprocess
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional, Protocol, Tuple
 
@@ -44,6 +46,7 @@ from qubes_top.ui.processes import ProcessInfo
 __all__ = [
     "QUBE_NAME_RE", "GuestProcReading", "GuestProcProvider", "GuestProcPoller",
     "parse_top", "qvm_run_argv", "qvm_run_prefix", "run_qvm",
+    "RUNNER_FAILED", "untrusted_excerpt", "failure_note",
     "WIN_SCRIPT", "encode_for_vmexec", "parse_windows", "qvm_run_win_argv",
 ]
 
@@ -70,8 +73,13 @@ TOP_DELAY_S = 1
 #: A bound on one reading's rows. Batch mode prints the whole table (~500
 #: rows on a busy host, measured), so this is not a UI window — it is the
 #: limit that stops a hostile or runaway output from growing a reading
-#: without bound. The pane scrolls.
-MAX_ROWS = 2048
+#: without bound. The pane scrolls. It is also what one guest can make the
+#: GTK thread repaint on every poll (qubestop-4): measured under Xvfb, one
+#: table update costs ~0.3 s at 512 rows, ~0.85 s at 1024 and ~3.5 s at
+#: 2048 (superlinear: every label is in a shared column size group), so
+#: 2048 kept the window mostly frozen while that qube was selected. top
+#: sorts by %CPU (``-o %CPU``), so a cut keeps the busiest processes.
+MAX_ROWS = 1024
 
 
 #: Caps on what one ``qvm-run`` may hand back. The guest (or netvm) writes
@@ -81,6 +89,18 @@ MAX_ROWS = 2048
 #: one-line note.
 MAX_STDOUT_BYTES = 2 * 1024 * 1024
 MAX_STDERR_BYTES = 4096
+
+#: The return code ``run_qvm`` gives for its **own** failures (could not
+#: start, timed out, output over the cap). Its stderr slot then carries a
+#: dom0-written reason. No process can exit with it (exit codes are 0..255,
+#: a signal death is -1..-64), so a guest cannot make its stderr pass for
+#: dom0 text (qubestop-2).
+RUNNER_FAILED = -1000
+
+#: How long the timed-out ``qvm-run`` gets after SIGTERM before its whole
+#: process group is SIGKILLed. Kept well under the poller's join slack
+#: (``GuestProcPoller.stop`` waits timeout + 1 s).
+KILL_GRACE_S = 0.3
 
 
 def qvm_run_prefix(name: str) -> List[str]:
@@ -213,10 +233,12 @@ def _win_name(text: str) -> str:
     """A process name from the script: \\uXXXX escapes decoded (they are
     UTF-16 code units: a character outside the BMP comes as a surrogate pair,
     recombined here; a lone surrogate, which GTK refuses, becomes U+FFFD),
-    control characters (which only an escape can produce) shown as '?'."""
+    and only letters, numbers, punctuation, symbols and plain spaces kept:
+    control, format (bidi, zero-width), separator, combining-mark, private
+    and unassigned characters (which only an escape can produce) shown as '?'."""
     units = _WIN_ESC_RE.sub(lambda m: chr(int(m.group(1), 16)), text)
     name = units.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
-    name = "".join("?" if (ord(ch) < 32 or 0x7f <= ord(ch) < 0xa0) else ch
+    name = "".join(ch if (ch == " " or unicodedata.category(ch)[0] in "LNPS") else "?"
                    for ch in name)
     return name[:_NAME_CAP]
 
@@ -253,26 +275,29 @@ def parse_windows(text: Optional[str],
     if end < 0:
         return []
     rows: List[ProcessInfo] = []
+    seen = set()
     for line in lines[start + 1:end]:
         fields = line.split("\t")
         if len(fields) != 4:
             continue
         pid_s, cpu_s, ws_s, name_s = fields
-        if not re.fullmatch(r"\d{1,10}", pid_s):
+        # [0-9], not \d: \d matches any Unicode digit, which int() takes
+        if not re.fullmatch(r"[0-9]{1,10}", pid_s) or int(pid_s) in seen:
             continue
         cpu: Optional[float] = None
         if cpu_s != "-":
-            if not re.fullmatch(r"\d{1,9}(\.\d)?", cpu_s):
+            if not re.fullmatch(r"[0-9]{1,9}(\.[0-9])?", cpu_s):
                 continue
             cpu = float(cpu_s)
         rss: Optional[int] = None
         if ws_s != "-":
-            if not re.fullmatch(r"\d{1,15}", ws_s):
+            if not re.fullmatch(r"[0-9]{1,15}", ws_s):
                 continue
             rss = int(ws_s) or None
         name = _win_name(name_s.strip())
         if not name:
             continue
+        seen.add(int(pid_s))
         rows.append(ProcessInfo(pid=int(pid_s), name=name, cpu_pct=cpu,
                                 rss_kib=rss))
         if len(rows) >= max_rows:
@@ -291,26 +316,65 @@ def run_qvm(argv: List[str], timeout: float,
     read and dropped. Escape sequences are filtered by ``qvm-run`` itself
     (``--filter-escape-chars`` in ``qvm_run_prefix``); we still decode
     leniently.
+
+    ``qvm-run`` runs in its **own process group** (``start_new_session``),
+    and every early end (timeout, cap, an exception) kills the whole group:
+    ``qvm-run`` starts ``qrexec-client`` as a child, which a kill of
+    ``qvm-run`` alone left running in dom0 for as long as the qube kept the
+    command alive — one orphan and one vchan per poll (qubestop-5). The
+    group is signalled while its leader is not yet reaped, so the group id
+    cannot have been reused.
+
+    Our own failures come back as ``RUNNER_FAILED`` with a dom0-written
+    reason in the stderr slot; any other code is the command's, and its
+    stderr is guest text.
     """
     try:
         proc = subprocess.Popen(
             argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE)
+            stderr=subprocess.PIPE, start_new_session=True)
     except (OSError, subprocess.SubprocessError) as exc:
-        return 1, "", str(exc)
+        return RUNNER_FAILED, "", str(exc)
     try:
         out, err, failure = _read_bounded(proc, timeout, max_out, max_err)
     finally:
-        if proc.poll() is None:
-            proc.kill()
+        if proc.returncode is None:  # not reaped: an early end
+            _kill_group(proc)
         proc.wait()
         proc.stdout.close()
         proc.stderr.close()
     if failure:
-        return 1, "", failure
+        return RUNNER_FAILED, "", failure
     return (proc.returncode,
             out.decode("utf-8", "replace"),
             err.decode("utf-8", "replace"))
+
+
+def _kill_group(proc: "subprocess.Popen",
+                grace: float = KILL_GRACE_S) -> None:
+    """SIGTERM the process group led by ``proc``, give the leader ``grace``
+    seconds to exit, then SIGKILL the group (what ignores or outlives TERM
+    — ``qrexec-client`` waiting on a silent qube — dies here). The leader is
+    only *observed* (``WNOWAIT``), never reaped, so the group id stays ours
+    until the caller's ``wait()``."""
+    pgid = proc.pid
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except (ProcessLookupError, PermissionError):
+        pass
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline:
+        try:
+            if os.waitid(os.P_PID, pgid, os.WEXITED | os.WNOHANG
+                         | os.WNOWAIT) is not None:
+                break
+        except ChildProcessError:
+            break
+        time.sleep(0.02)
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
 
 
 def _read_bounded(proc: "subprocess.Popen", timeout: float, max_out: int,
@@ -350,6 +414,20 @@ def _read_bounded(proc: "subprocess.Popen", timeout: float, max_out: int,
     return bytes(out), bytes(err), ""
 
 
+#: Strict shapes for top's numeric columns (qubestop-3/4). ``[0-9]``, not
+#: ``\d`` (which matches any Unicode digit), and a regex rather than
+#: ``int()``/``float()`` alone, which accept "nan", "inf", "1e308", "1_0",
+#: "+5" and "-7". The bounds are far above anything top prints (%CPU is at
+#: most 100 per CPU, PIDs are at most 2**22 on Linux).
+_PID_RE = re.compile(r"[0-9]{1,10}")
+_CPU_RE = re.compile(r"[0-9]{1,7}(?:[.,][0-9]{1,3})?%?")
+_RES_RE = re.compile(r"[0-9]{1,15}(?:[.,][0-9]{1,3})?[kmgt]?")
+
+#: The largest RSS taken from a guest, in KiB (about 1 EiB, the same bound
+#: as a guest-written xenstore memory value); above it the value is unknown.
+_MAX_KIB = 10 ** 15
+
+
 def _number(text: str) -> Optional[float]:
     """One of top's numbers, with the locale's decimal comma accepted.
 
@@ -363,10 +441,10 @@ def _number(text: str) -> Optional[float]:
     if text is None:
         return None
     t = text.strip()
+    if not _CPU_RE.fullmatch(t):
+        return None  # also NaN/inf/exponents: never a number here
     if t.endswith("%"):
-        t = t[:-1].strip()
-    if not t:
-        return None
+        t = t[:-1]
     for candidate in (t, t.replace(",", ".")):
         try:
             return float(candidate)
@@ -380,16 +458,15 @@ def _res_kib(text: str) -> Optional[int]:
     ("1.2g") when top was asked for human units. An unparseable value is
     None — never a silent zero."""
     t = text.strip().lower()
-    if not t:
+    if not _RES_RE.fullmatch(t):
         return None
     mult = 1
     if t[-1] in ("k", "m", "g", "t"):
         mult = {"k": 1, "m": 1024, "g": 1024 ** 2, "t": 1024 ** 3}[t[-1]]
         t = t[:-1]
-    value = _number(t)
-    if value is None:
-        return None
-    return int(value * mult)
+    value = float(t.replace(",", "."))  # the regex made it a plain decimal
+    kib = int(value * mult)
+    return kib if kib <= _MAX_KIB else None
 
 
 def _float_or_none(text: str) -> Optional[float]:
@@ -425,17 +502,24 @@ def parse_top(text: Optional[str], max_rows: int = MAX_ROWS) -> List[ProcessInfo
     except ValueError:
         return []
     rows: List[ProcessInfo] = []
+    seen = set()
     for line in lines[header_index + 1:]:
         fields = line.split(None, len(header) - 1)
         if len(fields) != len(header):
             continue
-        try:
-            pid = int(fields[i_pid])
-        except ValueError:
+        # a PID is ASCII digits, bounded, and unique in the table (the pane
+        # keys its row widgets by PID: a duplicate would be packed twice)
+        if not _PID_RE.fullmatch(fields[i_pid]):
             continue
+        pid = int(fields[i_pid])
+        if pid in seen:
+            continue
+        seen.add(pid)
         name = fields[i_cmd].strip()
         if not name:
             continue
+        # top's COMMAND column is the guest's text: printable ASCII only
+        name = "".join(ch if " " <= ch <= "~" else "?" for ch in name)
         rss = _res_kib(fields[i_res])
         rows.append(ProcessInfo(
             pid=pid,
@@ -457,12 +541,43 @@ class GuestProcReading:
     note: str = ""
 
 
-def _first_line(text: str) -> str:
+#: What of a qube's stderr may be shown at all: a short excerpt in a
+#: restricted alphabet (no quotes, so it cannot close its own quoting).
+_EXCERPT_OK = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+                        "0123456789 .,:_-")
+_EXCERPT_CAP = 60
+
+
+def untrusted_excerpt(text: Optional[str], cap: int = _EXCERPT_CAP) -> str:
+    """The first non-empty line of guest-written text, every character
+    outside ``[A-Za-z0-9 .,:_-]`` shown as '?', cut to ``cap``. Only for
+    display inside an explicit "(untrusted)" attribution."""
     for line in (text or "").splitlines():
         line = line.strip()
         if line:
-            return line[:160]
+            line = " ".join(line.split())      # no padding to push words apart
+            return "".join(ch if ch in _EXCERPT_OK else "?"
+                           for ch in line[:cap]).strip()
     return ""
+
+
+def failure_note(qube: str, what: str, rc: int, err: str,
+                 excerpt: bool = True) -> str:
+    """The note for a failed ``qvm-run`` (qubestop-2). Guest stderr is never
+    shown as dom0 text: the note states dom0's facts (which qube, what
+    failed, the exit status) and only then, quoted and attributed, a
+    sanitized excerpt of what the qube wrote. ``RUNNER_FAILED`` means the
+    reason in ``err`` is our own (timeout, cap) and is shown as such.
+    ``excerpt=False`` leaves the qube's text out entirely (for a one-line
+    note drawn centred and unclipped, where a long tail could push the
+    dom0-written start out of sight)."""
+    if rc == RUNNER_FAILED:
+        return "%s: %s (%s)" % (qube, what, (err or "")[:120])
+    note = "%s: %s (exit status %s)" % (qube, what, rc)
+    said = untrusted_excerpt(err) if excerpt else ""
+    if said:
+        note += '; %s said (untrusted): "%s"' % (qube, said)
+    return note
 
 
 class GuestProcProvider:
@@ -513,16 +628,21 @@ class GuestProcProvider:
         except Exception as exc:  # a runner bug must not kill the poller
             return GuestProcReading(None, "qvm-run failed: %s" % (exc,))
         if rc != 0:
-            detail = _first_line(err) or ("exit status %s" % (rc,))
-            return GuestProcReading(None, "qvm-run: %s" % detail)
+            # no excerpt of the qube's text: wrapped and centred in the pane, a
+            # line of it could read like a dom0 message
+            return GuestProcReading(None, failure_note(
+                name, "could not read its processes", rc, err, excerpt=False))
+        try:
+            rows = parse_windows(out) if windows else parse_top(out)
+        except Exception:  # a parser bug must not stop the table silently
+            return GuestProcReading(
+                None, "the guest's process table could not be parsed")
         if windows:
-            rows = parse_windows(out)
             if not rows:
                 return GuestProcReading(
                     None, "the Windows qube printed no process table "
                           "(PowerShell via Qubes Windows Tools' qubes.VMExec)")
             return GuestProcReading(rows)
-        rows = parse_top(out)
         if not rows:
             return GuestProcReading(
                 None, "the guest printed no process table (is `top` installed?)")
