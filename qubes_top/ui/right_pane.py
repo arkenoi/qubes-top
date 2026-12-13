@@ -56,6 +56,7 @@ repeated at the top of every gi module by contract.
 Nothing here has executed anywhere until the owner runs it in dom0.
 """
 import math
+from typing import Dict, List, Tuple
 
 import gi
 gi.require_version("Gtk", "3.0")
@@ -100,21 +101,22 @@ def _bold(label):
 class _ProcRow(Gtk.Box):
     """One process row: one cell per ``PROC_COLUMNS`` entry, left to right.
 
-    Each cell joins the ``Gtk.SizeGroup`` for its column (shared with the
-    header and every other row — the same mechanism as the qube list), so a
-    value wider than its minimum widens the column everywhere instead of
-    shifting what follows it. Reused across ticks: ``apply`` repaints the
-    same widget in place (``set_text`` only — never ``set_markup``).
+    Every cell is as wide as its column (``widths``, shared with the header
+    and every other row and kept by the pane), so a short value cannot shift
+    what follows it. Not a ``Gtk.SizeGroup`` as in the qube list: with a few
+    hundred rows, every changed label made the group re-measure all of its
+    members, about 10% of a CPU at 350 rows for a 2 s table. Reused across
+    ticks: ``apply`` repaints the same widget in place (``set_text`` only —
+    never ``set_markup``) and only where the text changed.
     """
 
-    def __init__(self, groups=None) -> None:
+    def __init__(self, widths) -> None:
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=SPACING)
         self._labels = {}
-        groups = groups if groups is not None else {}
         for col in PROC_COLUMNS:
             label = Gtk.Label()
             label.set_xalign(col.xalign)
-            label.set_size_request(col.width, -1)
+            label.set_size_request(widths[col.key], -1)
             if col.key != "name":
                 _mono(label)  # digits don't jitter under a proportional font
             else:
@@ -122,17 +124,23 @@ class _ProcRow(Gtk.Box):
                 label.set_ellipsize(Pango.EllipsizeMode.END)
                 if col.max_chars:
                     label.set_max_width_chars(col.max_chars)
-            group = groups.get(col.key)
-            if group is not None:
-                group.add_widget(label)
             self.pack_start(label, False, False, 0)
             self._labels[col.key] = label
 
-    def apply(self, row: ProcRow) -> None:
-        self._labels["pid"].set_text(str(row.pid))
-        self._labels["name"].set_text(row.name)
-        self._labels["cpu"].set_text(row.cpu_text)
-        self._labels["rss"].set_text(row.rss_text)
+    def apply(self, row: ProcRow) -> List[Tuple[str, int]]:
+        """Show ``row``; return ``(column key, natural width)`` for every cell
+        whose text changed, so the pane can widen a column a value outgrew."""
+        changed = []
+        for key, text in (("pid", str(row.pid)), ("name", row.name),
+                          ("cpu", row.cpu_text), ("rss", row.rss_text)):
+            label = self._labels[key]
+            if label.get_text() != text:
+                label.set_text(text)
+                changed.append((key, label.get_preferred_width()[1]))
+        return changed
+
+    def set_width(self, key: str, width: int) -> None:
+        self._labels[key].set_size_request(width, -1)
 
 
 class RightPane(Gtk.Box):
@@ -154,10 +162,11 @@ class RightPane(Gtk.Box):
         self._proc_rows = {}      # pid -> _ProcRow (the in-place row widgets)
         self._proc_last_order = []
         self._last_proc_rows: list = []
-        # One size group per column, shared by the proc header and every row:
-        # the same alignment mechanism the qube list uses.
-        self._proc_groups = {c.key: Gtk.SizeGroup(mode=Gtk.SizeGroupMode.HORIZONTAL)
-                             for c in PROC_COLUMNS}
+        # One width per column, shared by the proc header and every row: it
+        # starts at the column's design width and only grows, when a value
+        # does not fit (what a size group would do, without its cost).
+        self._proc_widths = {c.key: c.width for c in PROC_COLUMNS}
+        self._proc_header_cells = {}
         self._proc_header_extra = -1
         # systemlist's inner pane (D-23), the same as the list beside it
         self.get_style_context().add_class(PANE_CLASS)
@@ -243,7 +252,7 @@ class RightPane(Gtk.Box):
     def _build_proc_table(self) -> Gtk.Box:
         """The process table page: a column header over the scrollable,
         in-place-updating row list, both built from ``PROC_COLUMNS`` and
-        sharing one size group per column.
+        sharing one width per column.
 
         The header lives outside the scroller (so it does not scroll away),
         which means it must reserve the vertical scrollbar's width at its end
@@ -303,9 +312,9 @@ class RightPane(Gtk.Box):
                     cell.pack_start(label, True, True, 0)
                     cell.pack_start(arrow, False, False, 0)
             else:
-                label.set_size_request(col.width, -1)
                 cell = label
-            self._proc_groups[col.key].add_widget(cell)
+            cell.set_size_request(self._proc_widths[col.key], -1)
+            self._proc_header_cells[col.key] = cell
             holder = Gtk.EventBox()
             holder.set_visible_window(False)
             holder.add(cell)
@@ -416,26 +425,42 @@ class RightPane(Gtk.Box):
                 self._proc_rowbox.remove(self._proc_rows.pop(pid))
         for r in display:
             if r.pid not in self._proc_rows:
-                row = _ProcRow(self._proc_groups)
+                row = _ProcRow(self._proc_widths)
                 self._proc_rows[r.pid] = row
                 self._proc_rowbox.pack_start(row, False, False, 0)
                 # show_all: the same visibility trap as the qube rows — a
                 # bare show() reveals the row and none of its labels.
                 row.show_all()
         if order != self._proc_last_order:
-            for r in display:
-                self._proc_rowbox.remove(self._proc_rows[r.pid])
-            for r in display:
-                self._proc_rowbox.pack_start(self._proc_rows[r.pid],
-                                            False, False, 0)
+            # move only the rows that changed place (removing and re-packing
+            # every row made the box re-measure all of them)
+            children = self._proc_rowbox.get_children()
+            for i, r in enumerate(display):
                 # _proc_rows is the {pid: row} map; _proc_rowbox is the
                 # container Box. Indexing the container was the dom0 crash.
-                self._proc_rows[r.pid].show_all()
+                row = self._proc_rows[r.pid]
+                if children[i] is not row:
+                    self._proc_rowbox.reorder_child(row, i)
+                    children.remove(row)
+                    children.insert(i, row)
             self._proc_last_order = order
+        grow = {}
         for r in display:
-            self._proc_rows[r.pid].apply(r)
+            for key, natural in self._proc_rows[r.pid].apply(r):
+                if natural > max(self._proc_widths[key], grow.get(key, 0)):
+                    grow[key] = natural
+        if grow:
+            self._set_proc_widths(grow)
         vadj.set_value(saved)
         self._update_proc_header()
+
+    def _set_proc_widths(self, grow: Dict[str, int]) -> None:
+        """Widen columns to the given widths, in the header and every row."""
+        self._proc_widths.update(grow)
+        for key, width in grow.items():
+            self._proc_header_cells[key].set_size_request(width, -1)
+            for row in self._proc_rows.values():
+                row.set_width(key, width)
 
     def _update_proc_header(self) -> None:
         """Move the sort arrow to the active column — the arrow lives in its
